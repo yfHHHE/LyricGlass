@@ -99,7 +99,7 @@ MacBook 刘海屏的收起布局使用纯黑长条连接刘海，左侧为短歌
 ./scripts/check.sh
 ./scripts/check-appearance.sh
 ./scripts/build-app.sh
-open dist/LyricGlass.app --args --settings
+open "dist/LyricGlass Workbench.app" --args --settings
 ```
 
 原生检查使用独立临时偏好域，不读取播放器或修改正式设置。覆盖：窗口显示后尺寸、五类字体与缺失状态、实际字重、中文覆盖、真实歌词与预览同步、跨进程保存恢复、四项快捷菜单，以及迁入设置页的操作回调。设置控件使用系统原生点击与键盘行为；回归验证原生开关激活、导航操作及设置到真实歌词的联动。原生显示在当前 macOS 桌面会话验证；其他 macOS 和 Intel 硬件实测不由本机回归替代。

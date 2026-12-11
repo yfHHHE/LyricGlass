@@ -2,21 +2,23 @@
 
 <img src="Resources/AppIcon.png" width="96" alt="LyricGlass 图标">
 
-Spotify 和 Apple Music 的 macOS 桌面歌词与顶部胶囊。自动跟随播放，顶部展开可选两行或五行，支持独立锁定展开。
+macOS 桌面歌词、顶部胶囊和语音输入工作台。跟随 Spotify 或 Apple Music 显示歌词，也可以用快捷键口述并复制成稿。
 
 **[下载最新测试版](https://github.com/yfHHHE/LyricGlass/releases)** · [首次运行说明](docs/首次运行.txt)
 
 ## 安装
 
-要求 **macOS 13+，使用 Spotify 或系统“音乐”桌面客户端**。安装包为 Universal，包含 Apple Silicon（arm64）和 Intel（x86_64）。当前界面为中文。
+要求 **macOS 14 或更高版本**。歌词支持 Spotify 或系统“音乐”桌面客户端。安装包为 Universal，包含 Apple Silicon（arm64）和 Intel（x86_64）。当前界面为中文。
 
-1. 在 [Releases](https://github.com/yfHHHE/LyricGlass/releases) 下载 `.dmg`，打开后把 `LyricGlass.app` 拖入 Applications；也可下载 ZIP 并解压
+1. 在 [Releases](https://github.com/yfHHHE/LyricGlass/releases) 下载 `.dmg`，打开后把 `LyricGlass Workbench.app` 拖入 Applications；也可下载 ZIP 并解压
 2. 打开 LyricGlass，首次启动默认“自动识别”；允许读取正在运行的 Spotify / 音乐的“自动化”权限
 3. 在 Spotify 或 Apple Music 桌面端播放歌曲，app 会自动跟随；在“设置 → 播放与歌词”中也可固定使用某一个播放器
 
 **当前版本未使用 Apple Developer ID 签名，也未公证。** macOS 可能阻止首次打开。确认文件来自本项目 Release 后，先尝试打开一次，再到“系统设置 → 隐私与安全性”找到 LyricGlass，选择“仍要打开”。详见 [Apple 官方说明](https://support.apple.com/102445)。受组织管理的 Mac 可能不允许此操作。
 
-下载使用不需要 Xcode、命令行工具、Spotify / Apple 开发者账号或 API key。
+在「设置 → 语音工作台」点「用 Google 登录」，确认浏览器和 Mac 上的配对号相同。授权后按 ⌘↓ 开始，听到“喂喂喂”后说话，再按 ⌘↓ 结束，按 ⌘V 粘贴成稿。快捷键可以改。语音服务使用 yufan.ai 提供的免费额度，用户无需配置 API Key。
+
+语音与转写文字由 yufan.ai 转交给所选模型处理，口述历史保存在本机。你可以在 [已授权的 Mac](https://yufan.ai/speech/) 撤销设备。
 
 ## 功能与操作
 
@@ -121,16 +123,16 @@ Spotify 和歌词库可能采用不同艺名，例如 Amazing Show / 美秀集�
 ./scripts/package-release.sh   # 生成 Universal DMG、ZIP 和 SHA256SUMS.txt
 ```
 
-app 输出在 `dist/LyricGlass.app`。Release 包仅为本地 ad-hoc 签名，打包脚本不会自动申请证书或公证。
+app 输出在 `dist/LyricGlass Workbench.app`。Release 包仅为本地 ad-hoc 签名，打包脚本不会自动申请证书或公证。
 
 可选诊断：
 
 ```sh
-dist/LyricGlass.app/Contents/MacOS/LyricGlass --check-lyrics
-dist/LyricGlass.app/Contents/MacOS/LyricGlass --check-lyrics --title Galaxies --artist 'Laura Veirs' --album 'Year of Meteors' --duration 216 --fresh
-dist/LyricGlass.app/Contents/MacOS/LyricGlass --diagnose-spotify
-dist/LyricGlass.app/Contents/MacOS/LyricGlass --diagnose-player --player apple-music --watch 20
-dist/LyricGlass.app/Contents/MacOS/LyricGlass --diagnose-player --player auto --watch 20
+"dist/LyricGlass Workbench.app/Contents/MacOS/LyricGlass" --check-lyrics
+"dist/LyricGlass Workbench.app/Contents/MacOS/LyricGlass" --check-lyrics --title Galaxies --artist 'Laura Veirs' --album 'Year of Meteors' --duration 216 --fresh
+"dist/LyricGlass Workbench.app/Contents/MacOS/LyricGlass" --diagnose-spotify
+"dist/LyricGlass Workbench.app/Contents/MacOS/LyricGlass" --diagnose-player --player apple-music --watch 20
+"dist/LyricGlass Workbench.app/Contents/MacOS/LyricGlass" --diagnose-player --player auto --watch 20
 ```
 
 `--check-lyrics` 默认测试固定公开曲目，也可指定歌曲；仅输出匹配元数据、来源及上游、缓存命中、耗时和时间戳行数，不打印歌词正文。可用 `--source lrclib|netease|qq|kugou|lrcmux` 单独检查来源，用 `--cache-dir <目录>` 指定诊断缓存位置。`--diagnose-player --player auto|spotify|apple-music` 在本地输出模式、实际来源和当前播放状态，默认自动识别；`--watch 20` 连续监听 20 秒，最多 120 秒。保留 `--diagnose-spotify` 兼容旧命令。诊断权限可能记在宿主终端名下，以 app 实际运行的授权为准。

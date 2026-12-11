@@ -1,6 +1,6 @@
 import AppKit
 
-enum QuickMenuAction: Int { case toggleVisible, toggleLock, settings, quit }
+enum QuickMenuAction: Int { case toggleVisible, toggleLock, speech, settings, quit }
 
 final class QuickMenu: NSObject {
     let menu = NSMenu()
@@ -11,6 +11,7 @@ final class QuickMenu: NSObject {
         add(visible ? "隐藏歌词" : "显示歌词", .toggleVisible)
         add("锁定位置", .toggleLock, checked: locked)
         menu.addItem(.separator())
+        add("语音工作台…", .speech)
         add("设置…", .settings, key: ",")
         menu.addItem(.separator())
         add("退出 LyricGlass", .quit, key: "q")

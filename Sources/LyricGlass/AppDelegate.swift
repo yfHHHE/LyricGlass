@@ -1,14 +1,15 @@
 import AppKit
 import LyricsCore
-import PlaybackKit
+@preconcurrency import PlaybackKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var quickMenu = QuickMenu { [weak self] action in
         guard let self else { return }
         switch action {
         case .toggleVisible: self.toggleVisible()
         case .toggleLock: self.toggleLock()
         case .settings: self.openAppearanceSettings()
+        case .speech: self.openDesk()
         case .quit: self.quit()
         }
     }
@@ -16,6 +17,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var panel: LyricsPanel!
     private var island: IslandPanel!
+    private var speech: WorkbenchSpeech?
+    private var handoverTimer: Timer?
+    private var speechIssue = ""
+    @objc private func openDesk() {
+        openAppearanceSettings()
+        appearanceSettings?.showPage(.speech)
+    }
+    private func configureSpeech() {
+        guard speech == nil else { return }
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: "ai.yufan.speech").isEmpty {
+            if handoverTimer == nil {
+                handoverTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+                    MainActor.assumeIsolated {
+                        guard let self else { timer.invalidate(); return }
+                        if NSRunningApplication.runningApplications(withBundleIdentifier: "ai.yufan.speech").isEmpty {
+                            timer.invalidate()
+                            self.handoverTimer = nil
+                            self.configureSpeech()
+                        }
+                    }
+                }
+            }
+            speechIssue = "退出独立版 Yufan Speech 后，工作台会自动接管语音快捷键和历史。"
+        } else {
+            do {
+                let host = try WorkbenchSpeech(pauseMedia: { [weak self] in
+                    try await self?.pausePlaybackForSpeech()
+                }, resumeMedia: { [weak self] in self?.resumePlaybackAfterSpeech() }) { [weak self] state, text, level, brief in
+                    guard let self else { return }
+                    if self.speech?.session.busy != true { self.speechLyricPosition = nil }
+                    self.island.presentSpeech(state, text, level: level, brief: brief,
+                        canFinish: self.speech?.session.canFinish ?? false, canCancel: self.speech?.session.canCancel ?? false)
+                }
+                speech = host
+                host.start()
+            } catch { speechIssue = error.localizedDescription }
+        }
+        if let settings = appearanceSettings { attachDesk(settings) }
+    }
+    private func attachDesk(_ settings: AppearanceSettings) {
+        if let speech { settings.embedSpeech(speech.makeDesk()) }
+        else { settings.embedSpeech(NSTextField(wrappingLabelWithString: speechIssue)) }
+    }
+    private func startSpeech(_ mode: EntryMode) {
+        guard let speech else {
+            island.presentSpeech(speechIssue, "", level: 0, brief: true, canFinish: false, canCancel: false)
+            return
+        }
+        speech.session.press(mode)
+    }
+    func applicationDidResignActive(_ notification: Notification) { speech?.resignActive() }
+
     private var lyricsVisible = true
     private var screenObserver: NSObjectProtocol?
     private let appearanceStore = AppearanceStore()
@@ -28,15 +81,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var monitor: PlaybackMonitor!
     private let lyricsProvider = LyricsProvider()
     private let readerQueue = DispatchQueue(label: "ai.yufan.lyricglass.playback", qos: .userInitiated)
+    private var playerObservers = [NSObjectProtocol]()
     private var pollTimer: Timer?
     private var renderTimer: Timer?
+    private var drawingPetFrames = false
     private var polling = false
+    private var playerListChanged = false
     private var modeGeneration = 0
     private var lookupGeneration = 0
     private var lyricsTask: Task<Void, Never>?
     private var clock = PlaybackClock()
     private var song: Song?
-    private var timeline: LyricsTimeline?
+    private var timeline: LyricsTimeline? { didSet { displayedContext = nil } }
+    private var displayedIndex: Int?
+    private var displayedContext: LyricsContext?
+    private var displayedPair: (current: String, next: String)?
+    private var displayedSecond = -1
     private var imports: [String: LyricsTimeline] = [:]
     private var selectedSource: LyricsSource?
     private var message = "正在连接播放器…"
@@ -51,6 +111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var petAudioArmed = false
     private let playerController = PlayerController()
     private let commandQueue = DispatchQueue(label: "ai.yufan.lyricglass.controls", qos: .userInitiated)
+    private var speechLyricPosition: Double?
+    private var mediaPauseTask: Task<SpeechMediaPause.Interruption, Never>?
+    private var mediaResumeTask: Task<Void, Never>?
     private var controlInFlight = false
     private var controlError = ""
     private var controlErrorUntil = 0.0
@@ -70,13 +133,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         island.onSettings = { [weak self] in self?.openAppearanceSettings() }
         island.onAppearanceChange = { [weak self] in self?.setAppearance($0) }
         island.apply(appearance)
+        island.islandView.onDictate = { [weak self] in self?.startSpeech(.input) }
+        island.islandView.onNote = { [weak self] in self?.startSpeech(.note) }
+        island.islandView.onDesk = { [weak self] in self?.openDesk() }
+        island.speechView.onFinish = { [weak self] in self?.speech?.session.release() }
+        island.speechView.onCancel = { [weak self] in self?.speech?.session.cancel() }
+        island.onRestore = { [weak self] in self?.updateVisibility() }
+        configureSpeech()
         panel.lyricsView.onContextMenu = { [weak self] event, view in
             guard let self else { return }
             NSMenu.popUpContextMenu(self.menu, with: event, for: view)
         }
         updateVisibility()
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.panel.centerAtBottom() }
+            object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.panel.centerAtBottom() } }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "text.bubble.fill", accessibilityDescription: "LyricGlass")
         statusItem.button?.toolTip = "LyricGlass · 桌面歌词"
@@ -84,21 +154,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         makeMenu()
         makeApplicationMenu()
+        let needsLogin = speech?.session.services.cloud.map { $0.token == nil } ?? false
+        if CommandLine.arguments.contains("--speech-settings") || (needsLogin && !UserDefaults.standard.bool(forKey: "speechCloudWelcomeShown")) {
+            openDesk()
+            UserDefaults.standard.set(true, forKey: "speechCloudWelcomeShown")
+        }
         if CommandLine.arguments.contains("--demo") { startDemo() }
         if CommandLine.arguments.contains("--settings") || CommandLine.arguments.contains("--pet-settings") {
             openAppearanceSettings()
             if CommandLine.arguments.contains("--pet-settings") { appearanceSettings?.showPage(.pet) }
         }
-        pollTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
-        renderTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.render() }
-        RunLoop.main.add(pollTimer!, forMode: .common)
-        RunLoop.main.add(renderTimer!, forMode: .common)
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            playerObservers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      DesktopPlayer.allCases.contains(where: { $0.bundleIdentifier == app.bundleIdentifier }) else { return }
+                MainActor.assumeIsolated { self?.playerListChanged = true; self?.updatePlayerPolling(); self?.poll() }
+            })
+        }
+        updatePlayerPolling()
         poll()
         render()
     }
 
+    private func updatePlayerPolling() {
+        let running = DesktopPlayer.allCases.contains {
+            !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleIdentifier).isEmpty
+        }
+        guard running else { pollTimer?.invalidate(); pollTimer = nil; return }
+        guard pollTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll() }
+        }
+        pollTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        for observer in playerObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        handoverTimer?.invalidate()
         petAudio.stop()
         pollTimer?.invalidate()
         renderTimer?.invalidate()
@@ -116,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func poll() {
         guard !demo, !polling else { return }
         polling = true
+        playerListChanged = false
         let generation = modeGeneration
         let monitor = self.monitor!
         let mode = self.mode
@@ -124,6 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let update = monitor.poll(mode: mode)
             DispatchQueue.main.async {
                 self.polling = false
+                if self.playerListChanged { self.poll(); return }
                 guard !self.demo, self.modeGeneration == generation else { return }
                 if let selected = update.player {
                     if self.detectedPlayer != selected { UserDefaults.standard.set(selected.rawValue, forKey: "playbackPlayer") }
@@ -138,8 +235,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case .success(let sample): self.accept(sample)
                 case .failure(let error):
                     if case PlayerReadError.changedTrack = error { self.render(); return }
+                    let message = self.detectedPlayer.map { "等待 \($0.label)" } ?? "等待播放器"
+                    if self.song == nil && self.message == message && self.secondary == error.localizedDescription { return }
                     self.clearSong()
-                    self.message = self.detectedPlayer.map { "等待 \($0.label)" } ?? "等待播放器"
+                    self.message = message
                     self.secondary = error.localizedDescription
                     self.render()
                 }
@@ -149,9 +248,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func accept(_ sample: PlaybackSample) {
         guard let track = sample.song else {
+            let emptyMessage = "\(player.label) 尚未播放歌曲"
+            if song == nil && message == emptyMessage { return }
             clearSong()
-            message = "\(player.label) 尚未播放歌曲"
+            message = emptyMessage
             secondary = "播放一首歌，歌词会自动出现"
+            render()
             return
         }
         clock.sample(position: sample.position, duration: track.duration, playing: sample.playing, now: sample.sampledAt)
@@ -227,6 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var position: Double {
+        if let speechLyricPosition { return speechLyricPosition }
         if demo {
             let elapsed = demoPlaying ? max(0, now - demoSampledAt) : 0
             return min(40, demoPosition + elapsed)
@@ -235,13 +338,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private var canControlPlayback: Bool { !controlInFlight && (demo || (song != nil && detectedPlayer != nil)) }
 
+    private func updateRenderTimer(playing: Bool) {
+        // Keep the original animation cadence only for surfaces that need frames.
+        let petVisible = panel.isVisible && appearance.petEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let surfaceVisible = panel.isVisible || (island.isVisible && !island.showingSpeech)
+        // Progress is animated by Core Animation. Wake the UI only at a new
+        // displayed second or lyric, unless the visible companion needs frames.
+        let p = position
+        let clockVisible = surfaceVisible || appearanceSettings?.window.isVisible == true
+        if petVisible && drawingPetFrames && renderTimer != nil { return }
+        drawingPetFrames = petVisible
+        renderTimer?.invalidate()
+        renderTimer = nil
+        guard petVisible || (playing && clockVisible && p < (song?.duration ?? 0)) else { return }
+        var delay = 1 - (p - floor(p))
+        if let timeline {
+            let next = (timeline.index(at: p + offset) ?? -1) + 1
+            if timeline.lines.indices.contains(next) {
+                delay = min(delay, timeline.lines[next].time - offset - p)
+            }
+        }
+        let timer = Timer(timeInterval: petVisible ? 0.05 : max(0.005, delay), repeats: petVisible) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if petVisible { self?.renderFrame() } else { self?.render() }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        renderTimer = timer
+    }
+
+    private func renderFrame() {
+        if !panel.isVisible && (!island.isVisible || island.showingSpeech) && appearanceSettings?.window.isVisible != true {
+            renderTimer?.invalidate()
+            renderTimer = nil
+            return
+        }
+        let p = position
+        if Int(p) != displayedSecond || timeline?.index(at: p + offset) != displayedIndex {
+            render()
+            return
+        }
+        if appearance.petEnabled && panel.isVisible {
+            let playing = speechLyricPosition == nil && (demo ? demoPlaying : clock.isPlaying)
+            panel.lyricsView.pet.update(time: now, playing: playing, motion: appearance.petMotion, pulse: petAudio.pulse())
+        }
+    }
+
     private func render() {
-        guard panel != nil else { return }
+        guard panel != nil, statusItem != nil else { return }
         let playbackPosition = position
         let lyricPosition = playbackPosition + offset
-        let pair = timeline?.pair(at: lyricPosition)
-        let context = timeline?.context(at: lyricPosition)
-        let playing = demo ? demoPlaying : clock.isPlaying
+        let index = timeline?.index(at: lyricPosition)
+        if displayedContext == nil || displayedIndex != index {
+            displayedIndex = index
+            displayedPair = timeline?.pair(at: lyricPosition)
+            displayedContext = timeline?.context(at: lyricPosition)
+        }
+        let pair = displayedPair, context = displayedContext
+        displayedSecond = Int(playbackPosition)
+        let playing = speechLyricPosition == nil && (demo ? demoPlaying : clock.isPlaying)
+        updateRenderTimer(playing: playing)
         if now > controlErrorUntil { controlError = "" }
         let info: String
         if let song {
@@ -259,8 +415,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if audioSelected && petAudioArmed && playing && !demo && panel.isVisible && !reducedMotion {
             petAudio.follow(bundleID: player.bundleIdentifier, at: now)
         } else if petAudio.active { petAudio.stop() }
-        let pulse = petAudio.pulse()
-        panel.lyricsView.pet.update(time: now, playing: playing, motion: appearance.petMotion, pulse: pulse)
+        if appearance.petEnabled && panel.isVisible {
+            panel.lyricsView.pet.update(time: now, playing: playing, motion: appearance.petMotion, pulse: petAudio.pulse())
+        }
         let petStatus = reducedMotion ? "系统已开启减少动态效果，雨滴保持静止" :
             (!petAudioArmed ? "点击「连接音乐音频」后开始" : (demo ? "演示模式不采集播放器音频" : (!playing ? "已暂停 · 等待继续播放" : petAudio.status)))
         appearanceSettings?.updatePetAudioStatus(petStatus)
@@ -282,7 +439,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateVisibility() {
         if lyricsVisible && appearance.presentation.mode.showsDesktop { panel?.orderFrontRegardless() } else { panel?.orderOut(nil) }
-        if lyricsVisible && appearance.presentation.mode.showsIsland { island?.orderFrontRegardless() } else { island?.orderOut(nil) }
+        if island.showingSpeech || (lyricsVisible && appearance.presentation.mode.showsIsland) { island?.orderFrontRegardless() } else { island?.orderOut(nil) }
+        render()
     }
     @objc private func toggleVisible() {
         if appearance.presentation.mode == .hidden {
@@ -312,14 +470,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                     onRecenter: { [weak self] in self?.recenter() },
                                                     onPlayer: { [weak self] in self?.selectPlaybackMode($0) },
                                                     onAction: { [weak self] in self?.performSettingsAction($0) })
+            if let settings = appearanceSettings { attachDesk(settings) }
         }
         refreshSettingsState(force: true)
         appearanceSettings?.showWindow()
+        render()
     }
 
     private func refreshSettingsState(force: Bool = false) {
         guard let settings = appearanceSettings else { return }
-        let playing = demo ? demoPlaying : clock.isPlaying
+        let playing = speechLyricPosition == nil && (demo ? demoPlaying : clock.isPlaying)
         let state = SettingsPlaybackState(modeIndex: PlaybackMode.allCases.firstIndex(of: mode) ?? 0,
             player: demo ? "示例歌词" : modeLabel,
             title: song?.title ?? "等待播放", artist: song?.artist ?? "在 Spotify 或 Apple Music 播放一首歌",
@@ -361,6 +521,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshSettingsState(force: true)
     }
 
+    private func pausePlaybackForSpeech() async throws {
+        let previousResume = mediaResumeTask
+        let pause = Task { @MainActor [self] in
+            await previousResume?.value
+            let frozen = position
+            let resumeDemo = demo && demoPlaying
+            let generation = modeGeneration
+            if demo { demoPosition = frozen; demoPlaying = false }
+            speechLyricPosition = frozen
+            render()
+            let queue = readerQueue, monitor = self.monitor!
+            var receipt = await SpeechMediaPause.pause { player in
+                try await withCheckedThrowingContinuation { reply in
+                    queue.async { reply.resume(with: Result { try monitor.sample(for: player) }) }
+                }
+            }
+            if resumeDemo {
+                receipt.actions.append { [weak self] in
+                    await self?.resumeDemo(generation: generation, position: frozen)
+                }
+            }
+            return receipt
+        }
+        mediaPauseTask = pause
+        let result = await pause.value
+        if !result.failures.isEmpty {
+            throw SpeechError("请先暂停 " + result.failures.sorted().joined(separator: "、") + "，再开始口述")
+        }
+    }
+
+    private func resumeDemo(generation: Int, position: Double) {
+        guard demo, modeGeneration == generation, !demoPlaying, demoPosition == position else { return }
+        demoSampledAt = now
+        demoPlaying = true
+    }
+
+    private func resumePlaybackAfterSpeech() {
+        guard let pause = mediaPauseTask else { return }
+        mediaPauseTask = nil
+        mediaResumeTask = Task { @MainActor in
+            let interrupted = await pause.value
+            speechLyricPosition = nil
+            await interrupted.restore()
+            poll()
+            render()
+        }
+    }
+
     private func controlPlayback(_ command: PlaybackCommand) {
         guard canControlPlayback else { return }
         controlError = ""
@@ -369,20 +577,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .togglePlayPause: toggleDemoPlayback()
             case .previous: restartDemo()
             case .next: seekDemo()
+            case .pause: if demoPlaying { toggleDemoPlayback() }
+            case .play: if !demoPlaying { toggleDemoPlayback() }
             }
             render(); return
         }
         guard let target = detectedPlayer else { return }
         let generation = modeGeneration
         controlInFlight = true; render()
+        let controller = playerController
         commandQueue.async { [weak self] in
             guard let self else { return }
-            let result = Result { try self.playerController.perform(command, on: target) }
+            let result = Result { try controller.perform(command, on: target) }
             DispatchQueue.main.async {
                 self.controlInFlight = false
                 guard self.modeGeneration == generation, self.detectedPlayer == target, !self.demo else { self.render(); return }
                 if case .failure(let error) = result {
                     self.controlError = error.localizedDescription; self.controlErrorUntil = self.now + 8
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak app = self] in app?.render() }
                 }
                 self.poll(); self.render()
             }
@@ -412,6 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !demo, let song else { return }
         imports.removeValue(forKey: song.id)
         lookup(song, force: true)
+        render()
     }
     @objc private func reconnect() {
         let monitor = self.monitor!

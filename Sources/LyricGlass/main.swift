@@ -71,7 +71,21 @@ if CommandLine.arguments.contains("--check-lyrics") {
     }
 } else {
     let app = NSApplication.shared
-    let delegate = AppDelegate()
-    app.delegate = delegate
-    app.run()
+    // LaunchServices may start a second copy when the development bundle and installed
+    // bundle live at different paths. Only one host may open history or claim hotkeys.
+    if let id = Bundle.main.bundleIdentifier,
+       let host = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: {
+           $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
+               && ($0.launchDate ?? .distantPast) <= (NSRunningApplication.current.launchDate ?? Date())
+       }) {
+        host.activate(options: [])
+        exit(0)
+    }
+    UserDefaults.standard.addSuite(named: "ai.yufan.lyricglass.prototype")
+    UserDefaults.standard.addSuite(named: "ai.yufan.speech")
+    MainActor.assumeIsolated {
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
 }

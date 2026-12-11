@@ -60,6 +60,41 @@ struct IslandGeometry {
 
 final class IslandPanel: NSPanel {
     let islandView = IslandView()
+    let speechView = IslandSpeechView()
+    private(set) var showingSpeech = false
+    private var restoreExpanded = false
+    private var speechScreenID: NSNumber?
+    private var restoreTask: DispatchWorkItem?
+    var onRestore: (() -> Void)?
+    func presentSpeech(_ state: String, _ text: String, level: Float, brief: Bool, canFinish: Bool, canCancel: Bool) {
+        restoreTask?.cancel()
+        if !showingSpeech {
+            collapse?.cancel()
+            restoreExpanded = expanded
+            speechScreenID = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })?
+                .deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            showingSpeech = true
+            contentView = speechView
+            reposition(animated: true)
+            orderFrontRegardless()
+        }
+        speechView.present(state, caption: text, level: level, canFinish: canFinish, canCancel: canCancel)
+        if brief {
+            let task = DispatchWorkItem { [weak self] in self?.restoreLyrics() }
+            restoreTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.7, execute: task)
+        }
+    }
+    func restoreLyrics() {
+        guard showingSpeech else { return }
+        restoreTask?.cancel()
+        showingSpeech = false
+        expanded = style.presentation.islandPinned || restoreExpanded
+        contentView = islandView
+        reposition(animated: true)
+        onRestore?()
+        if expanded && !frame.contains(NSEvent.mouseLocation) { scheduleCollapse() }
+    }
     private(set) var expanded = false
     private var style = LyricsAppearance()
     private var collapse: DispatchWorkItem?
@@ -83,7 +118,7 @@ final class IslandPanel: NSPanel {
         contentView = islandView
         islandView.onPreferredHeightChange = { [weak self] in
             guard let self else { return }
-            self.resizeToFitContent()
+            if !self.showingSpeech { self.resizeToFitContent() }
         }
         islandView.onHover = { [weak self] hovered in
             guard let self else { return }
@@ -133,26 +168,34 @@ final class IslandPanel: NSPanel {
         else { apply(updated) }
     }
     private func scheduleCollapse() {
-        guard !style.presentation.islandPinned else { return }
+        guard !showingSpeech, !style.presentation.islandPinned else { return }
         let work = DispatchWorkItem { [weak self] in self?.setExpanded(false) }
         collapse = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
-    func reposition() {
-        guard let screen = NSScreen.screens.first ?? NSScreen.main else { return }
+    func reposition(animated: Bool = false) {
+        let screens = NSScreen.screens
+        let sessionScreen = showingSpeech ? screens.first {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber) == speechScreenID
+        } : nil
+        guard let screen = sessionScreen ?? screens.first ?? NSScreen.main else { return }
+        let sameDisplay = frame.intersects(screen.frame)
         var geometry = IslandGeometry(screen: screen)
         geometry.topOffset = style.presentation.islandAppearance.topOffset
+        speechView.topInset = geometry.contentTopInset
         islandView.geometry = geometry
         islandView.expanded = expanded
-        resizeToFitContent()
+        resizeToFitContent(animated: animated && isVisible && sameDisplay)
     }
-    private func resizeToFitContent() {
-        hasShadow = expanded || !islandView.geometry.hasNotch
-        let target = targetFrame
-        if target != frame { setFrame(target, display: true) }
+    private func resizeToFitContent(animated: Bool = false) {
+        hasShadow = showingSpeech || expanded || !islandView.geometry.hasNotch
+        applyFrame(targetFrame, animated: animated)
     }
     private var targetFrame: NSRect {
         let options = style.presentation.islandAppearance
+        if showingSpeech {
+            return islandView.geometry.frame(expanded: true, width: style.presentation.islandWidth, height: 146 + islandView.geometry.contentTopInset, compactWidth: options.compactWidth)
+        }
         let width = islandView.geometry.frame(expanded: expanded, width: style.presentation.islandWidth,
             height: 1, compactWidth: options.compactWidth).width
         let height = islandView.preferredHeight(width: width, expanded: expanded)
@@ -160,12 +203,15 @@ final class IslandPanel: NSPanel {
             height: height, compactWidth: options.compactWidth, compactHeight: height)
     }
     func setExpanded(_ value: Bool, animated: Bool = true) {
-        guard value || !style.presentation.islandPinned else { return }
+        guard !showingSpeech, value || !style.presentation.islandPinned else { return }
         guard expanded != value else { return }
         expanded = value
         islandView.expanded = value
         hasShadow = expanded || !islandView.geometry.hasNotch
-        let frame = targetFrame
+        applyFrame(targetFrame, animated: animated)
+    }
+    private func applyFrame(_ frame: NSRect, animated: Bool) {
+        guard frame != self.frame else { return }
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
@@ -178,6 +224,13 @@ final class IslandPanel: NSPanel {
 
 final class IslandView: NSView {
     let controls = PlaybackControls(dark: true)
+    var onDictate: (() -> Void)?
+    var onNote: (() -> Void)?
+    var onDesk: (() -> Void)?
+    private let actions = NSStackView()
+    @objc private func dictate() { onDictate?() }
+    @objc private func note() { onNote?() }
+    @objc private func desk() { onDesk?() }
     let current = LyricsTextField("")
     let next = LyricsTextField("")
     let textViewport = LyricsTextViewport()
@@ -196,7 +249,14 @@ final class IslandView: NSView {
     private var style = LyricsAppearance()
     private var tracking: NSTrackingArea?
     private var trackedRect: NSRect?
-    private var fraction: CGFloat = 0
+    private let progressFill = CALayer()
+    private var progressPosition = 0.0
+    private var progressDuration = 0.0
+    private var progressPlaying = false
+    private var progressSampleTime = 0.0
+    private var clockPosition: Double {
+        min(progressDuration, progressPosition + (progressPlaying ? CACurrentMediaTime() - progressSampleTime : 0))
+    }
     private var context: [String] = []
     private var contextIndex = 0
     private var focusCurrent = true
@@ -235,6 +295,14 @@ final class IslandView: NSView {
             button.target = self; button.action = action
             button.setAccessibilityLabel(title); button.toolTip = title
         }
+        actions.spacing = 8
+        actions.appearance = NSAppearance(named: .darkAqua)
+        for (title, action) in [("语音输入", #selector(dictate)), ("随手记", #selector(note)), ("工作台", #selector(desk))] {
+            let button = NSButton(title: title, target: self, action: action)
+            button.bezelStyle = .rounded; button.controlSize = .small
+            actions.addArrangedSubview(button)
+        }
+        addSubview(actions)
         compact.contentTintColor = .white
         compact.target = self; compact.action = #selector(toggleExpansion)
         compact.setAccessibilityLabel("展开歌词")
@@ -252,7 +320,9 @@ final class IslandView: NSView {
         for label in [current, next] + contextFields { textViewport.textDocument.addSubview(label) }
         for view in [progressTrack, progress] { view.wantsLayer = true }
         progressTrack.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
-        progress.layer?.backgroundColor = NSColor(hex: "FFF2F6")!.withAlphaComponent(0.7).cgColor
+        progressFill.anchorPoint = .zero
+        progress.layer?.addSublayer(progressFill)
+        progressFill.backgroundColor = NSColor(hex: "FFF2F6")!.withAlphaComponent(0.7).cgColor
         for view in [compact, compactPlayPause, track, textViewport, settings, expansion, pin, lineCount, controls, progressTrack, progress] { addSubview(view) }
         rebuildRows(); updateVisibility()
     }
@@ -316,8 +386,8 @@ final class IslandView: NSView {
             }
         }
         let text = heights.reduce(0, +) + CGFloat(max(0, heights.count - 1)) * gap
-        let preferred = geometry.contentTopInset + 26 + text + 50
-        let minimum: CGFloat = geometry.contentTopInset + 90
+        let preferred = geometry.contentTopInset + 26 + text + 80
+        let minimum: CGFloat = geometry.contentTopInset + 120
         return max(minimum, min(preferred, style.presentation.islandAppearance.expandedMaxHeight))
     }
     var expandedHeight: CGFloat {
@@ -342,8 +412,8 @@ final class IslandView: NSView {
         }
         let metadata = error.isEmpty ? [title, artist].filter { !$0.isEmpty }.joined(separator: " · ") : error
         if track.stringValue != metadata { track.stringValue = metadata }
-        track.toolTip = metadata
-        updateCompactText()
+        if track.toolTip != metadata { track.toolTip = metadata }
+        if changed { updateCompactText() }
         compact.toolTip = [title, text, error].filter { !$0.isEmpty }.joined(separator: "\n")
         let actionTitle = playing ? "暂停" : "播放"
         if compactPlayPause.toolTip != actionTitle {
@@ -352,9 +422,38 @@ final class IslandView: NSView {
         }
         compactPlayPause.isEnabled = canControl
         controls.update(playing: playing, enabled: canControl)
-        fraction = duration > 0 && position.isFinite ? CGFloat(min(1, max(0, position / duration))) : 0
-        if changed { onPreferredHeightChange?() }
-        needsLayout = true
+        updateProgress(position: position, duration: duration, playing: playing)
+        if changed { onPreferredHeightChange?(); needsLayout = true }
+    }
+    private func updateProgress(position: Double, duration: Double, playing: Bool) {
+        let p = position.isFinite ? max(0, min(position, duration)) : 0
+        guard playing != progressPlaying || duration != progressDuration ||
+                abs(p - clockPosition) > (playing ? 0.05 : 0.0001) else { return }
+        progressPosition = p
+        progressDuration = max(0, duration)
+        progressPlaying = playing
+        progressSampleTime = CACurrentMediaTime()
+        animateProgress()
+    }
+    private func animateProgress() {
+        let position = clockPosition
+        let width = progress.bounds.width
+        let start = progressDuration > 0 ? width * position / progressDuration : 0
+        let moving = width > 0 && progressPlaying && position < progressDuration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        progressFill.removeAnimation(forKey: "playback")
+        progressFill.bounds = CGRect(x: 0, y: 0, width: moving ? width : start, height: progress.bounds.height)
+        progressFill.cornerRadius = progress.bounds.height / 2
+        if moving {
+            let movement = CABasicAnimation(keyPath: "bounds.size.width")
+            movement.fromValue = start
+            movement.toValue = width
+            movement.duration = progressDuration - position
+            movement.timingFunction = CAMediaTimingFunction(name: .linear)
+            progressFill.add(movement, forKey: "playback")
+        }
+        CATransaction.commit()
     }
     private func updateCompactText() {
         let text = current.stringValue
@@ -370,7 +469,8 @@ final class IslandView: NSView {
         progressTrack.alphaValue = 1
         progress.alphaValue = 1
         progressTrack.layer?.backgroundColor = NSColor.white.withAlphaComponent(expanded ? 0.12 : 0.10).cgColor
-        progress.layer?.backgroundColor = expanded ? NSColor(hex: "FFF2F6")!.withAlphaComponent(0.7).cgColor : NSColor.white.cgColor
+        progressFill.backgroundColor = expanded ? NSColor(hex: "FFF2F6")!.withAlphaComponent(0.7).cgColor : NSColor.white.cgColor
+        actions.isHidden = !expanded
         controls.isHidden = !expanded || !style.presentation.showControls
         controls.orientation = .horizontal
         lineCount.selectedSegment = fiveLine ? 1 : 0
@@ -390,22 +490,7 @@ final class IslandView: NSView {
         let windowFrame = window?.frame ?? geometry.frame(expanded: false, width: style.presentation.islandWidth, height: bounds.height,
             compactWidth: style.presentation.islandAppearance.compactWidth, compactHeight: style.presentation.islandAppearance.compactHeight)
         let compactBounds = geometry.compactContentBounds(windowFrame: windowFrame, lyricWidth: style.presentation.islandAppearance.compactLyricWidth)
-        let barHeight: CGFloat = expanded ? 1.5 : 1
-        let barY: CGFloat = expanded ? 3 : (bounds.height < 22 ? 1 : 2)
-        let barWidth = max(0, bounds.width - 32)
-        progressTrack.frame = NSRect(x: 16, y: barY, width: barWidth, height: barHeight)
-        progress.frame = NSRect(x: 16, y: barY, width: barWidth * fraction, height: barHeight)
-        let cutout = geometry.notchFrame.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)
-        for view in [progressTrack, progress] {
-            view.layer?.cornerRadius = barHeight / 2
-            let overlap = view.frame.intersection(cutout)
-            if !expanded && geometry.hasNotch && !overlap.isEmpty {
-                let path = CGMutablePath(); path.addRect(view.bounds)
-                path.addRect(overlap.offsetBy(dx: -view.frame.minX, dy: -view.frame.minY))
-                let mask = CAShapeLayer(); mask.path = path; mask.fillRule = .evenOdd
-                view.layer?.mask = mask
-            } else { view.layer?.mask = nil }
-        }
+        layoutProgress()
         if !expanded {
             compact.frame = NSRect(x: compactBounds.minX, y: 3, width: compactBounds.width, height: max(0, bounds.height - 6))
             let control = geometry.compactControlBounds(windowFrame: windowFrame)
@@ -422,8 +507,9 @@ final class IslandView: NSView {
         lineCount.frame = NSRect(x: 16, y: 15, width: 78, height: 20)
         track.frame = NSRect(x: 24, y: top - 18, width: max(1, bounds.width - 48), height: 16)
         controls.frame = NSRect(x: (bounds.width - 112) / 2, y: 12, width: 112, height: 26)
+        actions.frame = NSRect(x: (bounds.width - 230)/2, y: 42, width: 230, height: 26)
         let widthChanged = textViewport.frame.width != textWidth
-        textViewport.frame = NSRect(x: (bounds.width - textWidth) / 2, y: 50, width: textWidth, height: max(0, top - 26 - 50))
+        textViewport.frame = NSRect(x: (bounds.width - textWidth) / 2, y: 80, width: textWidth, height: max(0, top - 26 - 80))
         let heights = visibleRows.map { $0.height(fittingWidth: textWidth) }
         let total = heights.reduce(0, +) + CGFloat(max(0, heights.count - 1)) * gap
         textViewport.fitDocument(height: total)
@@ -441,6 +527,29 @@ final class IslandView: NSView {
             focusCurrent = false
         }
         updateTrackingAreas()
+    }
+    private func layoutProgress() {
+        let windowFrame = window?.frame ?? geometry.frame(expanded: false, width: style.presentation.islandWidth,
+            height: 1, compactWidth: style.presentation.islandAppearance.compactWidth)
+        let barHeight: CGFloat = expanded ? 1.5 : 1
+        let barY: CGFloat = expanded ? 3 : (bounds.height < 22 ? 1 : 2)
+        let barWidth = max(0, bounds.width - 32)
+        progressTrack.frame = NSRect(x: 16, y: barY, width: barWidth, height: barHeight)
+        if progress.frame != progressTrack.frame {
+            progress.frame = progressTrack.frame
+            animateProgress()
+        }
+        let cutout = geometry.notchFrame.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)
+        for view in [progressTrack, progress] {
+            view.layer?.cornerRadius = barHeight / 2
+            let overlap = view.frame.intersection(cutout)
+            if !expanded && geometry.hasNotch && !overlap.isEmpty {
+                let path = CGMutablePath(); path.addRect(view.bounds)
+                path.addRect(overlap.offsetBy(dx: -view.frame.minX, dy: -view.frame.minY))
+                let mask = CAShapeLayer(); mask.path = path; mask.fillRule = .evenOdd
+                view.layer?.mask = mask
+            } else { view.layer?.mask = nil }
+        }
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

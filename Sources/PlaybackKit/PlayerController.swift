@@ -1,12 +1,14 @@
 import AppKit
 
 public enum PlaybackCommand: CaseIterable, Sendable {
-    case previous, togglePlayPause, next
+    case previous, togglePlayPause, next, pause, play
     public var eventID: String {
         switch self {
         case .previous: return "Prev"
         case .togglePlayPause: return "PlPs"
         case .next: return "Next"
+        case .pause: return "Paus"
+        case .play: return "Play"
         }
     }
     public func eventClass(for player: DesktopPlayer) -> String { player == .spotify ? "spfy" : "hook" }

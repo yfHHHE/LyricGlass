@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "LyricGlass",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v14)],
     products: [.executable(name: "LyricGlass", targets: ["LyricGlass"])],
     targets: [
         .target(name: "LyricsCore"),

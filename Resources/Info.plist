@@ -3,19 +3,21 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key><string>LyricGlass</string>
-    <key>CFBundleDisplayName</key><string>LyricGlass</string>
-    <key>CFBundleIdentifier</key><string>ai.yufan.lyricglass.prototype</string>
+    <key>CFBundleDisplayName</key><string>LyricGlass 工作台</string>
+    <key>CFBundleIdentifier</key><string>ai.yufan.lyricglass.workbench</string>
     <key>CFBundleExecutable</key><string>LyricGlass</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleShortVersionString</key><string>0.7.0</string>
-    <key>CFBundleVersion</key><string>26</string>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>CFBundleShortVersionString</key><string>0.9.0</string>
+    <key>CFBundleVersion</key><string>39</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>在你主动开始语音输入或随手记时使用麦克风。</string>
+    <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
     <key>NSAudioCaptureUsageDescription</key>
     <string>根据当前播放器的音频强弱驱动雨滴动画。仅在本机分析，不保存或上传音频，不使用麦克风。</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>LyricGlass 读取 Spotify 和 Apple Music 的歌曲与进度同步歌词，并在你点击按钮时执行上一首、播放/暂停和下一首。不读取账号信息。</string>
+    <string>LyricGlass 读取播放器进度同步歌词。开始口述时，工作台暂停音乐、视频及正在播放的网页媒体。</string>
 </dict>
 </plist>

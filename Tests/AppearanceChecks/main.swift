@@ -41,7 +41,7 @@ func verify() throws {
     let islandToggle = views.compactMap { $0 as? NSSwitch }.first { $0.accessibilityLabel() == "显示灵动岛" }!
     try require(store.load().presentation.mode == .both, "Default must retain desktop lyrics alongside the island")
     let navigation = views.compactMap { $0 as? SettingsSidebarButton }
-    try require(navigation.map(\.title) == ["桌面悬浮", "灵动岛", "文字与字体", "雨滴", "播放与歌词", "关于"], "Settings must separate the two displays, shared typography, companion and playback pages")
+    try require(navigation.map(\.title) == ["桌面悬浮", "灵动岛", "文字与字体", "雨滴", "播放与歌词", "语音工作台", "关于"], "Settings must separate the two displays, shared typography, companion and playback pages")
     settings.showPage(.desktop)
     try require(!desktopToggle.isHiddenOrHasHiddenAncestor && islandToggle.isHiddenOrHasHiddenAncestor, "Desktop page must expose only its own display switch")
     desktopToggle.state = .off; try send(desktopToggle)
@@ -61,7 +61,7 @@ func verify() throws {
         navigation[page.rawValue].performClick(nil)
         try require(settings.selectedPage == page, "Every settings page must be reachable from the native sidebar")
     }
-    print("PASS settings sections and independent display switches: six pages, all four states, reopen persistence and unchanged layout settings")
+    print("PASS settings sections and independent display switches: seven pages, all four states, reopen persistence and unchanged layout settings")
     let gap = views.compactMap { $0 as? NSSlider }.first { $0.tag == 5 }!
     gap.doubleValue = 48; try send(gap)
     panel.lyricsView.layoutSubtreeIfNeeded()
@@ -130,7 +130,7 @@ func verify() throws {
     avatar.pose(time: 0.2, playing: true, motion: .audio, pulse: 1, reducedMotion: true)
     try require(avatar.character.position.y == 0, "Reduce Motion must override audio movement")
     petToggle.state = .off; try send(petToggle)
-    try require(panel.lyricsView.pet.avatar == nil && panel.lyricsView.pet.scene == nil, "Switching off must release the scene")
+    try require(panel.lyricsView.pet.avatar == nil && panel.lyricsView.pet.renderer == nil, "Switching off must release the scene")
     let sliders = views.compactMap { $0 as? NSSlider }
     let wells = views.compactMap { $0 as? NSColorWell }
     let fields = views.compactMap { $0 as? NSTextField }
@@ -275,14 +275,26 @@ func verify() throws {
     try require(fields.contains { $0.stringValue == "Test song" }, "Now playing state must update settings")
     settings.showPage(.about)
     try require(settings.selectedPage == .about, "About page must be reachable")
+    let workIsland = IslandPanel()
+    workIsland.orderOut(nil)
+    var restored = false
+    workIsland.onRestore = { restored = true; workIsland.orderOut(nil) }
+    workIsland.presentSpeech("正在听", "第一句话", level: 0.5, brief: false, canFinish: true, canCancel: true)
+    try require(workIsland.showingSpeech && workIsland.contentView === workIsland.speechView && !workIsland.canBecomeKey, "Speech must own the same nonactivating island, including when lyrics were hidden")
+    workIsland.islandView.show(current: "下一句歌词", next: "", title: "", artist: "", playing: true, canControl: true, position: 5, duration: 10, error: "")
+    workIsland.setExpanded(false)
+    try require(workIsland.contentView === workIsland.speechView, "Playback ticks and hover exit must not steal the speech page")
+    workIsland.presentSpeech("已复制", "示例成稿", level: 0, brief: true, canFinish: false, canCancel: false)
+    RunLoop.main.run(until: Date().addingTimeInterval(1.85))
+    try require(restored && !workIsland.showingSpeech && !workIsland.isVisible && workIsland.contentView === workIsland.islandView, "Completion must restore the current lyrics and original visibility")
     var quickActions: [QuickMenuAction] = []
     let quick = QuickMenu { quickActions.append($0) }
     quick.update(visible: true, locked: true)
     let quickItems = quick.menu.items.filter { !$0.isSeparatorItem }
-    try require(quickItems.map(\.title) == ["隐藏歌词", "锁定位置", "设置…", "退出 LyricGlass"], "Quick menu must contain only four common actions")
+    try require(quickItems.map(\.title) == ["隐藏歌词", "锁定位置", "语音工作台…", "设置…", "退出 LyricGlass"], "Quick menu must contain only five common actions")
     try require(quickItems[1].state == .on, "Menu must reflect lock state")
     for item in quickItems { try require(NSApp.sendAction(item.action!, to: item.target, from: item), "Quick menu action must be connected") }
-    try require(quickActions.count == 4, "All quick menu actions must reach the app")
+    try require(quickActions.count == 5, "All quick menu actions must reach the app")
     try require(changed >= 10, "Controls must notify the app")
     print("PASS native settings → real lyrics: fonts, sizes, colors, glass, opacity, presets, window controls and fresh-process persistence")
 }
@@ -348,7 +360,7 @@ if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--verify-sto
                 let pet = settings.petPreview
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-                pet.snapshot().draw(in: pet.convert(pet.bounds, to: view))
+                pet.renderer?.snapshot().draw(in: pet.convert(pet.bounds, to: view))
                 NSGraphicsContext.restoreGraphicsState()
             }
             guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CheckError(description: "Cannot encode native settings preview") }

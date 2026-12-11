@@ -2,7 +2,7 @@ import AppKit
 import PlaybackKit
 
 func checkPlaybackCommandDictionaries() {
-    checkEqual(PlaybackCommand.allCases.map(\.eventID), ["Prev", "PlPs", "Next"])
+    checkEqual(PlaybackCommand.allCases.map(\.eventID), ["Prev", "PlPs", "Next", "Paus", "Play"])
     for command in PlaybackCommand.allCases {
         checkEqual(command.eventClass(for: .spotify), "spfy")
         checkEqual(command.eventClass(for: .appleMusic), "hook")
@@ -16,10 +16,10 @@ func checkPlaybackCommandsTargetOnlySelectedPlayer() {
         for player in DesktopPlayer.allCases {
             for command in PlaybackCommand.allCases { try controller.perform(command, on: player) }
         }
-        checkEqual(calls.count, 6)
-        checkTrue(calls.prefix(3).allSatisfy { $0.0 == .spotify })
-        checkTrue(calls.suffix(3).allSatisfy { $0.0 == .appleMusic })
-        checkEqual(calls.map { $0.1.eventID }, ["Prev", "PlPs", "Next", "Prev", "PlPs", "Next"])
+        checkEqual(calls.count, 10)
+        checkTrue(calls.prefix(5).allSatisfy { $0.0 == .spotify })
+        checkTrue(calls.suffix(5).allSatisfy { $0.0 == .appleMusic })
+        checkEqual(calls.map { $0.1.eventID }, ["Prev", "PlPs", "Next", "Paus", "Play", "Prev", "PlPs", "Next", "Paus", "Play"])
     } catch { failures += 1; print("FAIL selected playback target: \(error)") }
 }
 

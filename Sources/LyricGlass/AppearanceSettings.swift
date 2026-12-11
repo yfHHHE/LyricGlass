@@ -14,7 +14,7 @@ final class AppearanceSettings: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     private let content = NSView()
     private let header = NSView()
     private let headerTitle = NSTextField(labelWithString: "桌面悬浮")
-    private var pages: [NSScrollView] = []
+    private var pages: [NSView] = []
     private var navigation: [SettingsSidebarButton] = []
     private(set) var selectedPage: SettingsPage = .desktop
     private let chineseFont = NSPopUpButton()
@@ -62,6 +62,13 @@ final class AppearanceSettings: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     private var previewHeight: NSLayoutConstraint!
     private var screenObserver: NSObjectProtocol?
 
+    private let speechPage = NSView()
+    func embedSpeech(_ view: NSView) {
+        speechPage.subviews.forEach { $0.removeFromSuperview() }
+        view.frame = speechPage.bounds
+        view.autoresizingMask = [.width, .height]
+        speechPage.addSubview(view)
+    }
     init(style: LyricsAppearance, onChange: @escaping (LyricsAppearance) -> Void, onRecenter: @escaping () -> Void,
          onPlayer: @escaping (Int) -> Void = { _ in }, onAction: @escaping (SettingsAction) -> Void = { _ in }) {
         self.onChange = onChange; self.onRecenter = onRecenter
@@ -70,7 +77,7 @@ final class AppearanceSettings: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 760),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
-        window.title = "LyricGlass · 设置"
+        window.title = "LyricGlass · 工作台"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -82,6 +89,11 @@ final class AppearanceSettings: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         updatePlayback(SettingsPlaybackState())
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main) { [weak self] _ in self?.syncControls() }
+    }
+    private func refreshPreviewTimer() {
+        let active = window.isVisible && !window.isMiniaturized && selectedPage == .pet
+        guard active else { petTimer?.invalidate(); petTimer = nil; return }
+        guard petTimer == nil else { return }
         petTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             guard let self, self.window.isVisible, self.selectedPage == .pet else { return }
             // Settings preview never starts audio recording; it demonstrates motion only.
@@ -98,6 +110,9 @@ final class AppearanceSettings: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     func updatePetAudioStatus(_ text: String) {
         if petAudioStatus.stringValue != text { petAudioStatus.stringValue = text }
     }
+    func windowWillClose(_ notification: Notification) { petTimer?.invalidate(); petTimer = nil }
+    func windowDidMiniaturize(_ notification: Notification) { refreshPreviewTimer() }
+    func windowDidDeminiaturize(_ notification: Notification) { refreshPreviewTimer() }
     func windowDidBecomeKey(_ notification: Notification) { window.level = .floating }
     func windowDidResignKey(_ notification: Notification) { window.level = .normal }
     func showWindow(page: SettingsPage? = nil) {
@@ -109,11 +124,13 @@ final class AppearanceSettings: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         }
         let opening = !window.isVisible
         window.makeKeyAndOrderFront(nil)
+        refreshPreviewTimer()
         if opening { window.makeFirstResponder(nil) }
         NSApp.activate(ignoringOtherApps: true)
     }
     func showPage(_ page: SettingsPage) {
         selectedPage = page
+        refreshPreviewTimer()
         petPreview.setEnabled(page == .pet)
         headerTitle.stringValue = page.title
         for (index, view) in pages.enumerated() { view.isHidden = index != page.rawValue }
@@ -305,7 +322,14 @@ final class AppearanceSettings: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         let footer = label(version.isEmpty ? "LyricGlass" : "LyricGlass  ·  \(version)", size: 10, color: SettingsPalette.muted)
         footer.translatesAutoresizingMaskIntoConstraints = false; sidebar.addSubview(footer)
         NSLayoutConstraint.activate([footer.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16), footer.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -18)])
-        makeDesktopPage(); makeIslandPage(); makeTypographyPage(); makePetPage(); makePlaybackPage(); makeAboutPage()
+        makeDesktopPage(); makeIslandPage(); makeTypographyPage(); makePetPage(); makePlaybackPage()
+        speechPage.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(speechPage)
+        NSLayoutConstraint.activate([speechPage.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            speechPage.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            speechPage.topAnchor.constraint(equalTo: header.bottomAnchor), speechPage.bottomAnchor.constraint(equalTo: content.bottomAnchor)])
+        pages.append(speechPage)
+        makeAboutPage()
         NSColorPanel.shared.isContinuous = true; NSColorPanel.shared.showsAlpha = false
         showPage(.desktop)
     }
@@ -431,7 +455,6 @@ final class AppearanceSettings: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         petPreview.centerYAnchor.constraint(equalTo: hero.centerYAnchor).isActive = true
         petPreview.widthAnchor.constraint(equalToConstant: 180).isActive = true
         petPreview.heightAnchor.constraint(equalToConstant: 180).isActive = true
-        petPreview.setEnabled(true)
         fullWidth(hero, in: body)
         petToggle.target = self; petToggle.action = #selector(petChanged(_:))
         petToggle.setAccessibilityLabel("在歌词旁显示雨滴")

@@ -159,8 +159,17 @@ public final class PlayerReader {
 }
 
 final class PlayerAppleEvents {
-    private let target: NSAppleEventDescriptor
-    init(bundleIdentifier: String) { target = NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier) }
+    private let bundleIdentifier: String
+    init(bundleIdentifier: String) { self.bundleIdentifier = bundleIdentifier }
+
+    private func runningTarget() throws -> NSAppleEventDescriptor {
+        // Resolve the live process for each send so reconnects do not reuse a stale address.
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+            .first(where: { !$0.isTerminated }) else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(procNotFound))
+        }
+        return NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
+    }
 
     private func object(_ code: String, from container: NSAppleEventDescriptor? = nil) -> NSAppleEventDescriptor {
         let record = NSAppleEventDescriptor.record()
@@ -173,7 +182,7 @@ final class PlayerAppleEvents {
 
     func get(_ code: String, currentTrack: Bool) throws -> NSAppleEventDescriptor {
         let event = NSAppleEventDescriptor(eventClass: fourCC("core"), eventID: fourCC("getd"),
-            targetDescriptor: target, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+            targetDescriptor: try runningTarget(), returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
         event.setParam(object(code, from: currentTrack ? object("pTrk") : nil), forKeyword: keyDirectObject)
         let reply = try event.sendEvent(options: [.waitForReply, .canInteract], timeout: 2)
         let code = reply.paramDescriptor(forKeyword: keyErrorNumber)?.int32Value ?? 0
@@ -184,7 +193,7 @@ final class PlayerAppleEvents {
 
     func perform(_ command: PlaybackCommand, on player: DesktopPlayer) throws {
         let event = NSAppleEventDescriptor(eventClass: fourCC(command.eventClass(for: player)), eventID: fourCC(command.eventID),
-            targetDescriptor: target, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+            targetDescriptor: try runningTarget(), returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
         let reply = try event.sendEvent(options: [.waitForReply, .canInteract], timeout: 2)
         let code = reply.paramDescriptor(forKeyword: keyErrorNumber)?.int32Value ?? 0
         guard code == 0 else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(code)) }

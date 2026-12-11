@@ -90,6 +90,12 @@ func verifyNotchLayouts() throws {
     let long = "Every time 我告訴我自己 — 人群的溫暖輕撫我讓寂寞更熱烈"
     view.show(current: long, next: "I will be okay", title: "Demo", artist: "LyricGlass", playing: true, canControl: true, position: 10, duration: 100, error: "")
     view.layoutSubtreeIfNeeded()
+    let fill = view.subviews.compactMap(\.layer).flatMap { $0.sublayers ?? [] }.first { $0.animation(forKey: "playback") != nil }
+    try require(fill != nil, "The progress bar must advance independently of lyric refresh ticks")
+    let fullWidth = fill?.bounds.width ?? 0
+    view.show(current: long, next: "I will be okay", title: "Demo", artist: "LyricGlass", playing: false, canControl: true, position: 63, duration: 100, error: "")
+    try require(fill?.animation(forKey: "playback") == nil && abs((fill?.bounds.width ?? 0) - fullWidth * 0.63) < 0.1,
+                "Pausing or seeking must snap the progress bar to the reported playhead")
     try require(view.compact.accessibilityValue() as? String == long && view.compact.attributedTitle.string == long, "The full mixed-script line must remain accessible while clipped visually")
     if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         try require(view.compact.isScrolling, "Long lyrics must use the smooth marquee")

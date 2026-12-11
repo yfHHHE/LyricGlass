@@ -89,30 +89,40 @@ enum PetMotion: String, Codable, CaseIterable {
     var title: String { switch self { case .still: return "静止"; case .gentle: return "摇摆"; case .audio: return "音频律动" } }
 }
 
-final class RaindropPetView: SCNView {
+final class RaindropPetView: NSView {
     private(set) var avatar: RaindropScene?
-    override init(frame: NSRect, options: [String: Any]? = nil) {
-        super.init(frame: frame, options: options)
-        backgroundColor = .clear
-        antialiasingMode = .multisampling4X
-        preferredFramesPerSecond = 20
-        rendersContinuously = false
-        isPlaying = false
-        allowsCameraControl = false
-        setAccessibilityElement(false)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    private(set) var renderer: SCNView?
     func setEnabled(_ enabled: Bool) {
         isHidden = !enabled
-        if enabled && avatar == nil {
-            do { let model = try RaindropScene(); avatar = model; scene = model.scene; pointOfView = model.camera }
-            catch { NSLog("RainDrop asset unavailable: %@", error.localizedDescription) }
-        } else if !enabled { scene = nil; avatar = nil }
+        if !enabled {
+            renderer?.removeFromSuperview()
+            renderer = nil
+            avatar = nil
+            return
+        }
+        guard renderer == nil else { return }
+        do {
+            let model = try RaindropScene()
+            let view = SCNView(frame: bounds)
+            view.backgroundColor = .clear
+            view.antialiasingMode = .multisampling4X
+            view.preferredFramesPerSecond = 20
+            view.rendersContinuously = false
+            view.isPlaying = false
+            view.allowsCameraControl = false
+            view.setAccessibilityElement(false)
+            view.scene = model.scene
+            view.pointOfView = model.camera
+            view.autoresizingMask = [.width, .height]
+            addSubview(view)
+            avatar = model
+            renderer = view
+        } catch { NSLog("RainDrop asset unavailable: %@", error.localizedDescription) }
     }
     func update(time: Double, playing: Bool, motion: PetMotion, pulse: Double = 0) {
         guard !isHidden, window?.isVisible == true else { return }
         avatar?.pose(time: time, playing: playing, motion: motion, pulse: pulse)
-        needsDisplay = true
+        renderer?.needsDisplay = true
     }
     // The companion remains part of the draggable lyrics surface.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -39,7 +39,7 @@ final class PetAudioReaction {
         guard !failed, time - lastAttempt >= 2 else { return }
         lastAttempt = time
         do {
-            let processes = try outputProcesses(bundleID: bundleID)
+            let processes = try Self.outputProcesses(bundleID: bundleID)
             guard !processes.isEmpty else {
                 stop(); status = "等待播放器输出音频"; return
             }
@@ -48,12 +48,12 @@ final class PetAudioReaction {
             let description = CATapDescription(stereoMixdownOfProcesses: processes)
             description.name = "LyricGlass · 雨滴音乐律动"
             description.isPrivate = true; description.muteBehavior = .unmuted
-            try checked(AudioHardwareCreateProcessTap(description, &tap))
+            try Self.checked(AudioHardwareCreateProcessTap(description, &tap))
             var format = AudioStreamBasicDescription()
             var size = UInt32(MemoryLayout.size(ofValue: format))
             var address = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            try checked(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format))
+            try Self.checked(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format))
             guard format.mFormatID == kAudioFormatLinearPCM, format.mBitsPerChannel == 32,
                   format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
                   format.mFormatFlags & kAudioFormatFlagIsBigEndian == 0 else { throw CocoaError(.featureUnsupported) }
@@ -65,9 +65,9 @@ final class PetAudioReaction {
                 kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString,
                                                  kAudioSubTapDriftCompensationKey: true]]
             ]
-            try checked(AudioHardwareCreateAggregateDevice(configuration as CFDictionary, &aggregate))
-            try checked(AudioDeviceCreateIOProcID(aggregate, LGLevelMeterIOProc, UnsafeMutableRawPointer(meter), &io))
-            try checked(AudioDeviceStart(aggregate, io))
+            try Self.checked(AudioHardwareCreateAggregateDevice(configuration as CFDictionary, &aggregate))
+            try Self.checked(AudioDeviceCreateIOProcID(aggregate, LGLevelMeterIOProc, UnsafeMutableRawPointer(meter), &io))
+            try Self.checked(AudioDeviceStart(aggregate, io))
             target = processes; active = true
             status = "等待播放器音频 · 暂无可读声音"
         } catch {
@@ -77,19 +77,19 @@ final class PetAudioReaction {
         }
     }
 
-    private func checked(_ status: OSStatus) throws {
+    private static func checked(_ status: OSStatus) throws {
         if status != noErr { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
     @available(macOS 14.2, *)
-    private func outputProcesses(bundleID: String) throws -> [AudioObjectID] {
+    static func outputProcesses(bundleID: String) throws -> [AudioObjectID] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
-        try checked(AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size))
+        try Self.checked(AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size))
         var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard !objects.isEmpty else { return [] }
         try objects.withUnsafeMutableBytes { bytes in
-            try checked(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, bytes.baseAddress!))
+            try Self.checked(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, bytes.baseAddress!))
         }
         return objects.filter { object in
             var name: Unmanaged<CFString>?

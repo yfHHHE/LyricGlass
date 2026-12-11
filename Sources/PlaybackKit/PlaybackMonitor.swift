@@ -30,6 +30,12 @@ public final class PlaybackMonitor {
         self.readers = readers ?? Dictionary(uniqueKeysWithValues: DesktopPlayer.allCases.map { ($0, PlayerReader(player: $0)) })
     }
 
+    // Access on the same serial queue as poll so streaming Music metadata stays available.
+    public func sample(for player: DesktopPlayer) throws -> PlaybackSample {
+        guard let reader = readers[player] else { throw PlayerReadError.notRunning(player) }
+        return try reader.read()
+    }
+
     public func retry() { statusFailures.removeAll() }
 
     public func poll(mode: PlaybackMode = .automatic, now: Double = ProcessInfo.processInfo.systemUptime) -> PlaybackUpdate {
